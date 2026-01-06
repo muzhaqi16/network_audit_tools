@@ -2,12 +2,13 @@
 
 import socket
 import re
-from typing import Optional, Tuple
+from typing import Optional, Tuple, List
 from contextlib import closing
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from .models import PortInfo, HostInfo
 from .ports import get_service_name, PRIORITY_PORTS
+from .udp_probes import UDPScanner, COMMON_UDP_PORTS
 
 
 class PortScanner:
@@ -164,3 +165,43 @@ class PortScanner:
             if callback:
                 callback(i + 1, len(hosts), host)
         return hosts
+
+    def scan_udp_ports(self, ip: str, ports: List[int] = None) -> List[PortInfo]:
+        """Scan UDP ports with protocol-specific probes"""
+        if ports is None:
+            ports = COMMON_UDP_PORTS
+
+        udp_scanner = UDPScanner(timeout=self.timeout * 2)  # UDP needs longer timeout
+        results = []
+
+        for port in ports:
+            result = udp_scanner.scan_port(ip, port)
+            if result:
+                results.append(PortInfo(
+                    port=result.port,
+                    service=result.service,
+                    banner=result.response,
+                    version=result.version,
+                    protocol='udp'
+                ))
+
+        return results
+
+    def scan_host_full(self, host: HostInfo, tcp_ports: list[int],
+                       udp_ports: list[int] = None, max_workers: int = 50) -> HostInfo:
+        """Scan both TCP and UDP ports on a host"""
+        # TCP scan
+        host = self.scan_host(host, tcp_ports, max_workers)
+
+        # UDP scan (if requested)
+        if udp_ports:
+            udp_results = self.scan_udp_ports(host.ip, udp_ports)
+            # Mark existing ports as TCP and add UDP results
+            for port in host.open_ports:
+                if not hasattr(port, 'protocol') or not port.protocol:
+                    port.protocol = 'tcp'
+            host.open_ports.extend(udp_results)
+            # Re-sort by port number
+            host.open_ports = sorted(host.open_ports, key=lambda x: (x.port, x.protocol or 'tcp'))
+
+        return host

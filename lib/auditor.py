@@ -616,8 +616,11 @@ class CredentialAuditor:
             futures = {executor.submit(self.audit_host, host): host for host in hosts_with_ports}
             for future in as_completed(futures):
                 try:
-                    result = future.result()
+                    result = future.result(timeout=60)  # 60 second max per host
                     self.results.append(result)
+                except TimeoutError:
+                    host = futures[future]
+                    safe_print(f"{Colors.YELLOW}[!] Timeout auditing {host.get('ip')} - skipping{Colors.RESET}")
                 except Exception as e:
                     if self.args.verbose:
                         host = futures[future]

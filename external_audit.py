@@ -214,6 +214,158 @@ class ExternalExposureAuditor:
 
         return comparison
 
+    def correlate_exposure(self, public_ip: str, external_ports: dict, internal_scan: dict) -> dict:
+        """
+        Correlate external ports to internal services.
+        Maps which internal host/service is behind each externally exposed port.
+        """
+        correlation = {
+            'public_ip': public_ip,
+            'mapped': {},           # port -> internal service info
+            'internal_only': [],    # high-risk ports correctly not exposed
+            'warnings': [],         # potential issues
+            'unmapped': [],         # external ports with no clear internal match
+        }
+
+        # High-risk ports that should never be exposed
+        high_risk_ports = {22, 23, 445, 139, 3306, 5432, 6379, 27017, 2049, 3389}
+
+        # Build internal service map: port -> list of hosts with that port
+        internal_services = {}
+        for host in internal_scan.get('hosts', []):
+            host_ip = host.get('ip')
+            hostname = host.get('hostname')
+
+            for port_info in host.get('open_ports', []):
+                if isinstance(port_info, dict):
+                    port_num = port_info.get('port')
+                    service = port_info.get('service')
+                    version = port_info.get('version')
+                    banner = port_info.get('banner')
+                else:
+                    port_num = port_info
+                    service = None
+                    version = None
+                    banner = None
+
+                if port_num not in internal_services:
+                    internal_services[port_num] = []
+
+                internal_services[port_num].append({
+                    'ip': host_ip,
+                    'hostname': hostname,
+                    'service': service,
+                    'version': version,
+                    'banner': banner,
+                })
+
+        # Map external ports to internal services
+        for ext_port, ext_info in external_ports.items():
+            ext_service = ext_info.get('service')
+
+            if ext_port in internal_services:
+                internal_hosts = internal_services[ext_port]
+
+                # Try to find best match by fingerprint
+                best_match = None
+                if ext_service:
+                    for host_info in internal_hosts:
+                        int_service = host_info.get('service') or ''
+                        int_banner = host_info.get('banner') or ''
+                        # Match by service name or banner content
+                        if (ext_service.lower() in int_service.lower() or
+                            ext_service.lower() in int_banner.lower()):
+                            best_match = host_info
+                            break
+
+                # If no fingerprint match, use first host (NAT likely points to one)
+                if not best_match:
+                    best_match = internal_hosts[0]
+
+                correlation['mapped'][ext_port] = {
+                    'external_service': ext_service,
+                    'internal_ip': best_match['ip'],
+                    'internal_hostname': best_match.get('hostname'),
+                    'internal_service': best_match.get('service'),
+                    'internal_version': best_match.get('version'),
+                    'all_internal_hosts': len(internal_hosts),
+                }
+
+                # Flag high-risk exposed ports
+                if ext_port in high_risk_ports:
+                    correlation['warnings'].append({
+                        'port': ext_port,
+                        'severity': 'CRITICAL',
+                        'message': f'High-risk port {ext_port} exposed externally → {best_match["ip"]}',
+                    })
+            else:
+                # External port with no internal match - might be router service
+                correlation['unmapped'].append({
+                    'port': ext_port,
+                    'service': ext_service,
+                    'message': f'External port {ext_port} has no matching internal service (router/firewall?)',
+                })
+
+        # Identify correctly internal-only services (high-risk ports NOT exposed)
+        exposed_ports = set(external_ports.keys())
+        for port_num in high_risk_ports:
+            if port_num in internal_services and port_num not in exposed_ports:
+                correlation['internal_only'].append({
+                    'port': port_num,
+                    'hosts': len(internal_services[port_num]),
+                    'service': EXPOSURE_RISKS.get(port_num, (None,))[0],
+                })
+
+        return correlation
+
+    def print_correlation_report(self, correlation: dict):
+        """Print a formatted correlation report"""
+        print(f"\n{Colors.BOLD}{'═' * 65}{Colors.RESET}")
+        print(f"{Colors.BOLD}EXPOSURE CORRELATION{Colors.RESET}")
+        print(f"{Colors.BOLD}{'═' * 65}{Colors.RESET}")
+        print(f"Public IP: {correlation['public_ip']}")
+
+        # Mapped services
+        if correlation['mapped']:
+            print(f"\n{Colors.CYAN}External Port → Internal Service{Colors.RESET}")
+            print("─" * 65)
+            for port, info in sorted(correlation['mapped'].items()):
+                ext_svc = info.get('external_service') or 'Unknown'
+                int_ip = info['internal_ip']
+                int_host = info.get('internal_hostname') or ''
+                int_svc = info.get('internal_service') or ext_svc
+
+                host_str = f"{int_ip}"
+                if int_host:
+                    host_str += f" ({int_host})"
+
+                # Highlight critical exposures
+                if port in {22, 23, 445, 3306, 5432, 6379, 27017, 3389}:
+                    print(f"  {Colors.RED}Port {port:5} → {host_str} - {int_svc} [!]{Colors.RESET}")
+                else:
+                    print(f"  Port {port:5} → {host_str} - {int_svc}")
+
+        # Warnings
+        if correlation['warnings']:
+            print(f"\n{Colors.RED}{Colors.BOLD}⚠ WARNINGS:{Colors.RESET}")
+            for warn in correlation['warnings']:
+                print(f"  {Colors.RED}[{warn['severity']}] {warn['message']}{Colors.RESET}")
+
+        # Unmapped external ports
+        if correlation['unmapped']:
+            print(f"\n{Colors.YELLOW}External ports without internal match:{Colors.RESET}")
+            for item in correlation['unmapped']:
+                print(f"  Port {item['port']} ({item.get('service', 'Unknown')}) - likely router/firewall service")
+
+        # Internal-only (correctly not exposed)
+        if correlation['internal_only']:
+            print(f"\n{Colors.GREEN}✓ Correctly Internal-Only (not exposed):{Colors.RESET}")
+            for item in sorted(correlation['internal_only'], key=lambda x: x['port']):
+                svc = item.get('service') or 'Service'
+                print(f"  ✓ Port {item['port']} ({svc}) - {item['hosts']} internal hosts")
+
+        print(f"{'═' * 65}\n")
+
     def generate_report(self, ip: str, results: dict, shodan_data: Optional[dict] = None) -> str:
         """Generate a formatted report of findings"""
         lines = []

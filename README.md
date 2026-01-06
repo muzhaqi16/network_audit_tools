@@ -1,10 +1,18 @@
-# Network Audit Tools v2.1
+# Network Audit Tools v2.2
 
 A modular Python toolkit for auditing your local network for security issues.
 
 **⚠️ AUTHORIZED USE ONLY** - Only use these tools on networks you own or have explicit permission to test.
 
-## What's New in v2.1
+## What's New in v2.2
+
+- **Unified Full Audit** - Single command `full_audit.py` runs complete security audit
+- **CVE/Vulnerability Matching** - Detects known vulnerable versions (OpenSSH, Apache, nginx, MySQL, etc.)
+- **UDP Scanning** - Protocol-specific probes for DNS, SNMP, NTP, Minecraft Bedrock, game servers
+- **Internal ↔ External Correlation** - Maps external ports to internal services
+- **Improved Version Detection** - Better banner parsing for MySQL, PostgreSQL
+
+## What's in v2.1
 
 - **Active Web Fingerprinting** - Identifies 30+ services by probing endpoints, not guessing by port
 - **External Exposure Scanner** - Check what services are visible from the internet
@@ -16,9 +24,10 @@ A modular Python toolkit for auditing your local network for security issues.
 
 ```
 network_audit_tools/
-├── credential_audit.py      # Main credential auditor entry point
+├── full_audit.py            # Unified audit - runs everything (NEW)
+├── credential_audit.py      # Credential auditor entry point
 ├── recon_advanced_v2.py     # Network scanner
-├── external_audit.py        # External exposure scanner (NEW)
+├── external_audit.py        # External exposure scanner
 ├── requirements.txt         # Python dependencies
 ├── README.md
 ├── lib/                     # Modular library
@@ -27,15 +36,14 @@ network_audit_tools/
 │   ├── colors.py            # ANSI color utilities
 │   ├── credentials.py       # Default credential dictionaries
 │   ├── findings.py          # Finding/AuditResult data classes
-│   └── testers/             # Service-specific testers
-│       ├── __init__.py
-│       ├── ssh.py           # SSH credential testing
-│       ├── database.py      # MySQL, PostgreSQL, Redis, MongoDB
-│       ├── network.py       # FTP, Telnet, VNC
-│       ├── web.py           # Web app authentication testing
-│       ├── smb.py           # SMB/NetBIOS testing (NEW)
-│       ├── enumeration.py   # SNMP/DNS/RPC/NFS (NEW)
-│       └── fingerprint.py   # Active web fingerprinting (NEW)
+│   ├── vulnerability.py     # CVE matching module (NEW)
+│   ├── testers/             # Service-specific testers
+│   │   ├── ssh.py, database.py, network.py, web.py
+│   │   ├── smb.py, enumeration.py, fingerprint.py
+│   └── scanner/             # Port scanning modules
+│       ├── port_scanner.py  # TCP/UDP port scanner
+│       ├── udp_probes.py    # UDP protocol probes (NEW)
+│       ├── models.py, ports.py, discovery.py
 └── output/                  # Scan and audit reports
 ```
 
@@ -57,15 +65,43 @@ pip install -r requirements.txt
 ## Quick Start
 
 ```bash
-# 1. Scan your network
-python3 recon_advanced_v2.py --banner
+# Option 1: Run full audit (recommended)
+python3 full_audit.py
 
-# 2. Run credential audit on results
-python3 credential_audit.py -i output/audit_*.json
-
-# 3. Check external exposure
-python3 external_audit.py
+# Option 2: Run individual tools
+python3 recon_advanced_v2.py --banner      # Scan network
+python3 credential_audit.py -i output/scan_*.json  # Test credentials
+python3 external_audit.py                  # Check external exposure
 ```
+
+## Full Audit (NEW)
+
+Single command for complete security audit:
+
+```bash
+# Full audit of local network
+python3 full_audit.py
+
+# Scan specific network
+python3 full_audit.py -t 192.168.1.0/24
+
+# Skip external exposure check
+python3 full_audit.py --skip-external
+
+# Skip credential testing
+python3 full_audit.py --skip-credentials
+
+# Include UDP scanning (slower)
+python3 full_audit.py --udp
+```
+
+**Phases:**
+1. Network Discovery & Port Scan
+2. Service Fingerprinting
+3. Credential & Service Audit
+4. Vulnerability Matching (CVE detection)
+5. External Exposure Check
+6. Internal ↔ External Correlation
 
 ## Network Scanner
 
@@ -83,13 +119,16 @@ python3 recon_advanced_v2.py -t 192.168.1.0/24 --banner
 
 # Scan single host with extended ports
 python3 recon_advanced_v2.py -t 192.168.1.100 --extended --banner
+
+# Scan ALL 65535 ports (slow - several minutes per host)
+python3 recon_advanced_v2.py -t 192.168.1.100 -p 1-65535 --banner
 ```
 
 **Options:**
 | Flag | Description |
 |------|-------------|
 | `-t, --target` | Target IP or network (e.g., 192.168.1.0/24) |
-| `-p, --ports` | Custom ports (e.g., "22,80,443" or "1-1024") |
+| `-p, --ports` | Custom ports (e.g., "22,80,443", "1-1024", or "1-65535" for all) |
 | `-T, --threads` | Thread count (default: 100) |
 | `--timeout` | Connection timeout in seconds (default: 1.0) |
 | `--extended` | Scan ~50 common ports |

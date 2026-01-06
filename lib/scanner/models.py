@@ -12,6 +12,7 @@ class PortInfo:
     state: str = "open"
     banner: Optional[str] = None
     version: Optional[str] = None
+    protocol: str = "tcp"  # tcp or udp
 
 
 @dataclass
@@ -40,7 +41,8 @@ class HostInfo:
                     'service': p.service,
                     'state': p.state,
                     'banner': p.banner,
-                    'version': p.version
+                    'version': p.version,
+                    'protocol': getattr(p, 'protocol', 'tcp'),
                 }
                 for p in self.open_ports
             ]
